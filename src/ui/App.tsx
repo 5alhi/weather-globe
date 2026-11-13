@@ -7,6 +7,11 @@ import { CITIES, type City } from "../data/cities"
 import { countryName, MUSIC_CITIES, TRACKS, tracksForCity, WORLD_ORDER } from "../data/music"
 import { useFresh, useWeather, type Source } from "../data/useWeather"
 import { ISS_EVERY_MS, fetchIssTle, parseIssTle, type IssTle } from "../data/iss"
+import { QUAKE_EVERY_MS, fetchQuakes, validFeed, type QuakeFeed } from "../data/quakes"
+import { FAVORITE_SONGS_KEY, FAVORITES_KEY, MAX_FAVORITE_SONGS, MAX_FAVORITES } from "../data/favorites"
+import { QuakeKeys, QuakeLegend, QuakePanel } from "./QuakePanel"
+import { FavoritesPanel, type FavoriteRow, type FavoriteSongRow } from "./FavoritesPanel"
+import { useFavorites } from "./useFavorites"
 import { dayStartOf, songOfDay } from "../data/songOfDay"
 import type { PlaceHit } from "../data/places"
 import { fetchPoint } from "../data/weather"
@@ -48,6 +53,10 @@ const MUSIC_ZOOM = 2
 /** the room labels keep from the panels */
 const PANEL_MARGIN_PX = 6
 const CITY_BY_ID = new Map(CITIES.map((c) => [c.id, c]))
+// the viewer's favourite cities and songs, kept in this browser alone (useFavorites.ts)
+const CITY_IDS = new Set(CITY_BY_ID.keys())
+const TRACK_BY_ID = new Map(TRACKS.map((t) => [t.id, t]))
+const TRACK_IDS = new Set(TRACK_BY_ID.keys())
 
 const readUnit = (): Unit => { try { return globalThis.localStorage?.getItem(UNIT_KEY) === "C" ? "C" : "F" } catch { return "F" } }
 // the wind shows from the start, as the ISS does, unless the viewer turned it off
@@ -55,6 +64,11 @@ const readWind = (): boolean => { try { return globalThis.localStorage?.getItem(
 const ISS_KEY = "weather-globe:iss-on"
 const readIss = (): boolean => { try { return globalThis.localStorage?.getItem(ISS_KEY) !== "0" } catch { return true } }
 const ISS_SOURCE: Source<IssTle> = { key: "weather-globe:iss-tle:v1", everyMs: ISS_EVERY_MS, read: fetchIssTle, valid: (v) => parseIssTle(v) != null }
+// the earthquakes show once the viewer turns them on (Layers), and stay on for them; a quake opened comes this close
+const QUAKES_KEY = "weather-globe:quakes-on"
+const readQuakes = (): boolean => { try { return globalThis.localStorage?.getItem(QUAKES_KEY) === "1" } catch { return false } }
+const QUAKE_SOURCE: Source<QuakeFeed> = { key: "weather-globe:quakes:v1", everyMs: QUAKE_EVERY_MS, read: fetchQuakes, valid: validFeed }
+const QUAKE_ZOOM = 2.4
 /** a country found comes this close, a place found this close */
 const COUNTRY_ZOOM = 1.8
 const PLACE_ZOOM = 3.2
@@ -124,6 +138,16 @@ export function App() {
   const [showWind, setShowWind] = useState(readWind)
   const [showIss, setShowIss] = useState(readIss)
   const [issOpen, setIssOpen] = useState(false)
+  const { ids: favorites, toggle: switchFavorite } = useFavorites(FAVORITES_KEY, CITY_IDS, MAX_FAVORITES)
+  // the songs hearted (in a city's list or the player), listed after the cities in the favourites' panel
+  const favSongs = useFavorites(FAVORITE_SONGS_KEY, TRACK_IDS, MAX_FAVORITE_SONGS)
+  // the favourites' own panel (the ★ chip), which any other panel opening closes
+  const [favOpen, setFavOpen] = useState(false)
+  // closing the favourites hands the keyboard's focus back to the chip that opens them
+  const favChip = useRef<HTMLButtonElement>(null)
+  const closeFavorites = () => { setFavOpen(false); favChip.current?.focus() }
+  const [showQuakes, setShowQuakes] = useState(readQuakes)
+  const [quakeId, setQuakeId] = useState<string | null>(null)
   const [followMode, setFollowMode] = useState<FollowMode | null>(null)
   const [pin, setPin] = useState<FoundPlace | null>(null)
   const [pinWeather, setPinWeather] = useState<CityWeather | "failed" | null>(null)
@@ -156,6 +180,16 @@ export function App() {
   const issLive = issEl && Math.abs(now - issEl.epochMs) < ISS_STALE_MS ? issEl : null
   const today = dayStartOf(now)
   const dayPick = useMemo(() => (issLive ? songOfDay(issLive, today, CITIES, TRACKS) : null), [issLive, today])
+  // the earthquakes of the past week (read every few minutes while they are shown; not over the plain outline globe, which
+  // would hide them), and the one whose card is open
+  const quakesOn = showQuakes && gpu !== false
+  const quakeFeed = useFresh(QUAKE_SOURCE, quakesOn)
+  const quakes = quakesOn ? quakeFeed.value?.quakes ?? null : null
+  const quake = useMemo(() => (quakeId ? quakes?.find((q) => q.id === quakeId) : undefined), [quakes, quakeId])
+  // a quake gone from a newer feed (a week old now) closes its card
+  useEffect(() => { if (quakeId && quakes && !quake) setQuakeId(null) }, [quakeId, quakes, quake])
+  // a card opened from the keyboard's list takes the focus, and hands it back as it closes
+  const [quakeFromKeys, setQuakeFromKeys] = useState(false)
   // the ISS's clock: the real one, or on the ride RIDE_SPEED times as fast from the moment the ride began
   const issTime = useRef<{ mode: FollowMode | null; from: number }>({ mode: null, from: 0 })
   const issClock = useCallback(() => {
@@ -182,12 +216,15 @@ export function App() {
   }, [controller, issClock])
 
   const byId = useMemo(() => new Map((weather.cities ?? []).map((w) => [w.id, w])), [weather.cities])
-  const cities: GlobeCity[] = useMemo(() => CITIES.map((c): GlobeCity => {
-    const w = byId.get(c.id)
-    const t = w?.tempC
-    return { id: c.id, name: c.name, lat: c.lat, lon: c.lon, tier: c.tier, music: MUSIC_CITIES.has(c.id), sky: w?.sky ?? null, note: cityNote(w),
-      temp: t != null ? { text: tempText(t, unit), short: `${degrees(t, unit)}°`, f: cToF(t) } : null }
-  }), [byId, unit])
+  const cities: GlobeCity[] = useMemo(() => {
+    const fav = new Set(favorites)
+    return CITIES.map((c): GlobeCity => {
+      const w = byId.get(c.id)
+      const t = w?.tempC
+      return { id: c.id, name: c.name, lat: c.lat, lon: c.lon, tier: c.tier, music: MUSIC_CITIES.has(c.id), favorite: fav.has(c.id), sky: w?.sky ?? null, note: cityNote(w),
+        temp: t != null ? { text: tempText(t, unit), short: `${degrees(t, unit)}°`, f: cToF(t) } : null }
+    })
+  }, [byId, unit, favorites])
 
   const switchUnit = () => setUnit((u) => {
     const next = u === "C" ? "F" : "C"
@@ -204,6 +241,12 @@ export function App() {
     try { globalThis.localStorage?.setItem(WIND_KEY, on ? "0" : "1") } catch { /* the choice lasts this visit only */ }
     return !on
   })
+  const switchQuakes = () => {
+    const next = !showQuakes
+    try { globalThis.localStorage?.setItem(QUAKES_KEY, next ? "1" : "0") } catch { /* the choice lasts this visit only */ }
+    setShowQuakes(next)
+    if (!next) setQuakeId(null)
+  }
   const flyToCity = useCallback((id: string, zoom: number) => {
     const c = CITY_BY_ID.get(id)
     if (c) controller.flyTo({ lon: c.lon, lat: c.lat, zoom: Math.max(controller.camera.zoom, zoom) })
@@ -215,6 +258,8 @@ export function App() {
     setSelected(id)
     setPin(null)
     setIssOpen(false)
+    setQuakeId(null)
+    setFavOpen(false)
     flyToCity(id, CITY_ZOOM)
     // with the music on, a city plays its first song (unless one of its songs is on already)
     if (!musicMode) return
@@ -235,7 +280,9 @@ export function App() {
   // closing the player hands the keyboard focus back to the chip that opens it
   const musicChip = useRef<HTMLButtonElement>(null)
   const closeMusic = useCallback(() => { musicChip.current?.focus(); stop(); setMusicMode(false) }, [stop])
-  const findCity = useCallback((id: string) => { setSelected(id); setPin(null); setIssOpen(false); flyToCity(id, CITY_ZOOM) }, [flyToCity])
+  const findCity = useCallback((id: string) => {
+    setSelected(id); setPin(null); setIssOpen(false); setQuakeId(null); setFavOpen(false); flyToCity(id, CITY_ZOOM)
+  }, [flyToCity])
 
   // a place found by the search: a city opens as if clicked; a country or another place is flown to (a place with a pin
   // and its weather now)
@@ -243,6 +290,8 @@ export function App() {
     if (hit.kind === "city") { onCity(hit.id); return }
     setSelected(null)
     setIssOpen(false)
+    setQuakeId(null)
+    setFavOpen(false)
     setPin(hit.kind === "place" ? hit : null)
     controller.flyTo({ lon: hit.lon, lat: clampLat(hit.lat), zoom: Math.max(controller.camera.zoom, hit.kind === "country" ? COUNTRY_ZOOM : PLACE_ZOOM) })
   }, [controller, onCity])
@@ -255,7 +304,31 @@ export function App() {
   }, [pin])
   const pinMark = useMemo(() => (pin ? { lat: pin.lat, lon: pin.lon, name: pin.name } : null), [pin])
 
-  const openIss = useCallback(() => { setIssOpen(true); setSelected(null); setPin(null) }, [])
+  const openIss = useCallback(() => { setIssOpen(true); setSelected(null); setPin(null); setQuakeId(null); setFavOpen(false) }, [])
+  const switchFavPanel = () => {
+    if (!favOpen) { setSelected(null); setPin(null); setIssOpen(false); setQuakeId(null) }
+    setFavOpen(!favOpen)
+  }
+  // a quake's ring tapped (or picked from the keyboard's list): its card, the globe flown to it
+  const quakesRef = useRef(quakes)
+  quakesRef.current = quakes
+  const pickQuake = useCallback((id: string) => {
+    const q = quakesRef.current?.find((k) => k.id === id)
+    if (!q) return
+    setQuakeId(id)
+    setQuakeFromKeys(false)
+    setSelected(null)
+    setPin(null)
+    setIssOpen(false)
+    setFavOpen(false)
+    controller.flyTo({ lon: q.lon, lat: clampLat(q.lat), zoom: Math.max(controller.camera.zoom, QUAKE_ZOOM) })
+  }, [controller])
+  const pickQuakeByKey = useCallback((id: string) => { pickQuake(id); setQuakeFromKeys(true) }, [pickQuake])
+  const closeQuake = () => {
+    const id = quakeId
+    setQuakeId(null)
+    if (quakeFromKeys && id) document.querySelector<HTMLButtonElement>(`.quake-keys [data-quake="${CSS.escape(id)}"]`)?.focus()
+  }
   // the ISS chip: ride along with the station (shown and chosen first), or, riding, stop
   const rideIss = () => {
     if (followMode) { follow(null); return }
@@ -282,7 +355,19 @@ export function App() {
   }, [trackCity, byId, unit, now])
   const showDock = musicMode || music.track != null
   const issPanel = issOpen && issLive != null
-  const panelShown = issPanel || city != null || pin != null
+  const panelShown = issPanel || favOpen || city != null || pin != null || quake != null
+  // the favourites with their weather now, for their panel
+  const favRows = useMemo((): FavoriteRow[] => (!favOpen ? [] : favorites.flatMap((id) => {
+    const c = CITY_BY_ID.get(id)
+    if (!c) return []
+    const w = byId.get(id), t = w?.tempC
+    return [{ id, name: c.name, country: countryName(c.country), temp: t != null ? tempText(t, unit) : null, tempF: t != null ? cToF(t) : null,
+      sky: w ? skyLabel(w.sky) : "", localTime: w?.utcOffsetS != null ? localTime(now, w.utcOffsetS) : null }]
+  })), [favOpen, favorites, byId, unit, now])
+  const favSongRows = useMemo((): FavoriteSongRow[] => (!favOpen ? [] : favSongs.ids.flatMap((id) => {
+    const t = TRACK_BY_ID.get(id), c = t && CITY_BY_ID.get(t.city)
+    return t && c ? [{ track: t, city: c.name, country: countryName(c.country) }] : []
+  })), [favOpen, favSongs.ids])
   const avoid = useMemo(() => [...grow(showDock ? dockBox : null, PANEL_MARGIN_PX), ...grow(panelShown ? panelBox : null, PANEL_MARGIN_PX), ...grow(searchBox, PANEL_MARGIN_PX),
     ...grow(cornerBox, PANEL_MARGIN_PX), ...grow(zoomBox, PANEL_MARGIN_PX)], [showDock, dockBox, panelShown, panelBox, searchBox, cornerBox, zoomBox])
   // what each layer shows now (in the ⓘ card), and what went wrong (small notes at the bottom left)
@@ -291,12 +376,14 @@ export function App() {
     windOn ? windCaption(wind, windFrame != null, now) : null,
     detailLine,
     showIss && issLive ? `The ISS: placed from its orbital elements of ${utcDay(issLive.epochMs)}` : null,
+    quakes && quakeFeed.value ? `Earthquakes: the ${quakes.length} of magnitude 2.5 or more in the past week, as the USGS listed them at ${utcTime(quakeFeed.value.atMs)}; a ring's size is the magnitude` : null,
   ].filter((s): s is string => s != null)
   const warnings = [
     gpu === false ? "WebGL2 is unavailable: showing the plain outline globe." : null,
     weather.error ? `Weather: ${weather.error}` : null,
     windOn && !windFrame && wind.error && wind.reading == null ? `Wind: forecast unavailable (${wind.error})` : null,
     showIss && !issLive && issTle.error ? `ISS: its orbit could not be read (${issTle.error})` : null,
+    quakesOn && !quakeFeed.value && quakeFeed.error ? `Earthquakes: the USGS feed could not be read (${quakeFeed.error})` : null,
   ].filter((s): s is string => s != null)
 
   return (
@@ -306,7 +393,18 @@ export function App() {
         <button ref={musicChip} type="button" className={`chip chip-music${musicMode ? " on" : ""}`} aria-pressed={musicMode} onClick={() => setMusicMode((v) => !v)}
           title="Songs from around the world">♪ Music</button>
         <nav className="tools" aria-label="Globe controls">
-          <Menu label="Regions" title="Fly to a part of the world" align="start" items={REGIONS.map(([name, cam]) => ({ key: name, label: name, onSelect: () => controller.flyTo(cam) }))} />
+          <Menu label="Regions" title={favorites.length ? "Fly to a favorite city or a continent" : "Fly to a continent"} align="start" items={[
+            // the favourites first, each opening its city
+            ...favorites.flatMap((id) => {
+              const c = CITY_BY_ID.get(id)
+              return c ? [{ key: `fav-${id}`, label: <><span className="menu-star" aria-hidden="true">★</span>{c.name}</>, onSelect: () => findCity(id) }] : []
+            }),
+            ...REGIONS.map(([name, cam]) => ({ key: name, label: name, onSelect: () => controller.flyTo(cam) })),
+          ]} />
+          <button ref={favChip} type="button" className={`chip chip-fav${favOpen ? " on" : ""}`} aria-pressed={favOpen} aria-label="Favorites" title="Your favorite cities and songs"
+            onClick={switchFavPanel}>
+            <span className="fav-star" aria-hidden="true">★</span><span className="chip-text"> Favorites</span>
+          </button>
           <button type="button" className={`chip${touring ? " on" : ""}`} aria-pressed={touring} title="Turn the globe slowly"
             onClick={() => { tourAsked.current = !touring; controller.setTouring(!touring) }}>Globe</button>
           <button type="button" className={`chip${followMode ? " on" : ""}`} aria-pressed={followMode != null} title="Ride along with the International Space Station"
@@ -315,6 +413,7 @@ export function App() {
             { key: "clouds", label: "Clouds", checked: showClouds && gpu !== false, disabled: gpu === false, onSelect: () => setShowClouds((v) => !v) },
             { key: "wind", label: "Wind", checked: showWind && gpu !== false, disabled: gpu === false, onSelect: switchWind },
             { key: "iss", label: "The ISS", checked: showIss, onSelect: switchIss },
+            { key: "quakes", label: "Earthquakes", checked: quakesOn, disabled: gpu === false, onSelect: switchQuakes },
           ]} />
           <button type="button" className="chip" onClick={switchUnit} aria-label={`Show temperatures in °${unit === "C" ? "F" : "C"}`}>°{unit}</button>
         </nav>
@@ -322,7 +421,8 @@ export function App() {
       <main className={`stage${musicMode ? " music-mode" : ""}${panelShown ? " panel-open" : ""}`}>
         <Globe cities={cities} clouds={weather.grid} satellite={showClouds ? satellite : null} selected={selected} onCity={onCity}
           controller={controller} showClouds={showClouds && gpu !== false} tiles={tiles} onGpu={setGpu} onDetail={setDetail} reserveBottom={CAPTION_PX}
-          musicMode={musicMode} playing={trackCity} avoid={avoid} wind={windFrame} pin={pinMark} iss={showIss ? issLive : null} issSelected={issOpen} onIss={openIss} issClock={issClock} />
+          musicMode={musicMode} playing={trackCity} avoid={avoid} wind={windFrame} pin={pinMark} iss={showIss ? issLive : null} issSelected={issOpen} onIss={openIss} issClock={issClock}
+          quakes={quakes} quakeSelected={quake ? quake.id : null} onQuake={pickQuake} />
         <div ref={searchRef} className="stage-search"><SearchBox onPick={onPick} /></div>
         {/* beside the search on a phone, so next to it for Tab too */}
         <div ref={zoomRef} className="zoom" role="group" aria-label="Zoom">
@@ -330,18 +430,26 @@ export function App() {
           <button type="button" className="zoom-button" aria-label="Zoom out" onClick={() => controller.set(zoomed(controller.camera, 1 / 1.5))}>−</button>
         </div>
         {issPanel ? (
-          <IssPanel el={issLive} pick={dayPick} unit={unit} music={music} mode={followMode} clock={issClock} onFollow={follow}
+          <IssPanel el={issLive} pick={dayPick} unit={unit} music={music} favs={favSongs} mode={followMode} clock={issClock} onFollow={follow}
             onFly={findCity} onClose={() => { setIssOpen(false); follow(null) }} boxRef={panelRef} />
+        ) : favOpen ? (
+          <FavoritesPanel rows={favRows} songs={favSongRows} music={music} onOpen={findCity} onRemove={switchFavorite} onRemoveSong={favSongs.toggle}
+            onClose={closeFavorites} boxRef={panelRef} />
         ) : city ? (
           <aside ref={panelRef} className="panel" aria-label={`${city.name} weather`}>
             <button type="button" className="close" aria-label="Close" onClick={() => setSelected(null)}>×</button>
+            <button type="button" className={`fav${favorites.includes(city.id) ? " on" : ""}`} aria-pressed={favorites.includes(city.id)}
+              aria-label={`Favorite: ${city.name}`} disabled={!favorites.includes(city.id) && favorites.length >= MAX_FAVORITES}
+              title={favorites.includes(city.id) ? "A favorite: always shown, and in the Regions menu (click to remove)"
+                : favorites.length >= MAX_FAVORITES ? `${MAX_FAVORITES} favorites at most: remove one first` : "Add to your favorites"}
+              onClick={() => switchFavorite(city.id)}>{favorites.includes(city.id) ? "★" : "☆"}</button>
             <h2>{city.name}</h2>
             <p className="dim country">{countryName(city.country)}</p>
             <p className="big">{cw?.tempC != null ? tempText(cw.tempC, unit) : "—"}</p>
             <p>{skyLabel(cw?.sky)}{cw?.cloudPct != null ? ` · ${Math.round(cw.cloudPct)}% cloud cover` : ""}</p>
             {cw?.utcOffsetS != null && <p className="dim">Local time {localTime(now, cw.utcOffsetS)}</p>}
             <p className="dim">{city.lat.toFixed(2)}°, {city.lon.toFixed(2)}°{cw?.atMs != null ? ` · read ${utcTime(cw.atMs)}` : ""}</p>
-            <SongList tracks={citySongs} music={music} country={countryName(city.country)} />
+            <SongList tracks={citySongs} music={music} favs={favSongs} country={countryName(city.country)} />
           </aside>
         ) : pin ? (
           <aside ref={panelRef} className="panel" aria-label={`${pin.name} weather`}>
@@ -354,15 +462,20 @@ export function App() {
             {pinWeather && pinWeather !== "failed" && pinWeather.utcOffsetS != null && <p className="dim">Local time {localTime(now, pinWeather.utcOffsetS)}</p>}
             <p className="dim">{pin.lat.toFixed(2)}°, {pin.lon.toFixed(2)}°{pinWeather && pinWeather !== "failed" && pinWeather.atMs != null ? ` · read ${utcTime(pinWeather.atMs)}` : ""}</p>
           </aside>
+        ) : quake ? (
+          <QuakePanel quake={quake} unit={unit} now={now} onClose={closeQuake} boxRef={panelRef} focusOnOpen={quakeFromKeys} />
         ) : null}
-        {showDock && <MusicDock music={music} place={place} onClose={closeMusic} onFind={findCity} boxRef={dockRef} daySong={dayPick?.track ?? null} />}
+        {showDock && <MusicDock music={music} favs={favSongs} place={place} onClose={closeMusic} onFind={findCity} boxRef={dockRef} daySong={dayPick?.track ?? null} />}
         <footer className="caption">
           {warnings.map((w) => <div key={w} className="toast warn">{w}</div>)}
           {windOn && windFrame && <WindLegend unit={unit} />}
+          {quakes && quakes.length > 0 && <QuakeLegend />}
         </footer>
         <div ref={cornerRef} className="corner">
-          <InfoPanel status={status} showIss={showIss} showMusic={showDock} />
+          <InfoPanel status={status} showIss={showIss} showMusic={showDock} showQuakes={quakesOn} />
         </div>
+        {/* last for Tab: the strongest quakes, for the keyboard (their rings are drawn, not focusable) */}
+        {quakes && <QuakeKeys quakes={quakes} now={now} onPick={pickQuakeByKey} />}
       </main>
     </div>
   )

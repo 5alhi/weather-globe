@@ -40,7 +40,11 @@ a { color: var(--ink-2); }
   background: rgba(6, 8, 26, 0.92); border-bottom: 1px solid var(--line); z-index: 10; }
 .bar h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-1); }
 .tools { display: flex; flex-wrap: wrap; justify-content: flex-end; justify-self: end; gap: 6px; }
-@media (max-width: 860px) {
+/* the favourites' chip its star alone where the bar's right-hand third is too narrow for its word */
+@media (max-width: 1100px) { .chip-fav .chip-text { display: none; } }
+@media (max-width: 940px) {
+  /* (two rows: the controls have a row of their own, room for the word again — not on a phone, below) */
+  .chip-fav .chip-text { display: inline; }
   .bar { grid-template-columns: 1fr auto; }
   .tools { grid-column: 1 / -1; justify-self: stretch; justify-content: center; }
 }
@@ -65,9 +69,10 @@ a { color: var(--ink-2); }
 
 .globe-stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; outline: none; user-select: none; -webkit-user-select: none; }
 .globe-stage.dragging { cursor: grabbing; }
+.globe-stage.over-quake:not(.dragging) { cursor: pointer; }
 .globe-stage:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-.globe-gl, .globe-wind, .globe-svg, .globe-pills { position: absolute; left: 0; top: 0; display: block; }
-.globe-wind { pointer-events: none; }
+.globe-gl, .globe-wind, .globe-quakes, .globe-svg, .globe-pills { position: absolute; left: 0; top: 0; display: block; }
+.globe-wind, .globe-quakes { pointer-events: none; }
 .globe-pills { width: 100%; height: 100%; pointer-events: none; }
 /* without WebGL: the SVG globe */
 .globe-fallback .sphere { fill: #0c2348; stroke: #3d5fb0; stroke-width: 1px; }
@@ -75,7 +80,8 @@ a { color: var(--ink-2); }
 .globe-fallback .land { fill: #2b5d4c; stroke: #5d9a80; stroke-width: 0.6; fill-rule: evenodd; }
 
 /* city markers: a ring lying on the ground (it tilts with the globe), a glow where it is night */
-.city { cursor: pointer; }
+/* (--fade: near the horizon a city's marker and label fade, Globe.tsx) */
+.city { cursor: pointer; opacity: var(--fade, 1); }
 .city .hit { fill: transparent; }
 .city .citylight { fill: url(#g-citylight); }
 .city .ring { fill: rgba(235, 230, 246, 0.22); stroke: rgba(235, 230, 246, 0.9); stroke-width: 1px; stroke-linejoin: round; }
@@ -86,10 +92,14 @@ a { color: var(--ink-2); }
 /* the label pills: name and temperature (cold → hot colour) */
 .pill-city { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 21px; padding: 0 8px;
   border-radius: 11px; background: rgba(8, 11, 32, 0.84); border: 1px solid rgba(141, 151, 220, 0.3); color: var(--ink-2); font-size: 12px; font-weight: 600;
-  white-space: nowrap; overflow: hidden; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4); transition: border-color 160ms, background-color 160ms, color 160ms; }
+  white-space: nowrap; overflow: hidden; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4); transition: border-color 160ms, background-color 160ms, color 160ms;
+  opacity: var(--fade, 1); }
 .pill-city:hover { background: rgba(22, 28, 70, 0.94); color: var(--ink-1); }
 .pill-city.selected { border-color: var(--accent); color: var(--ink-1); }
 .pc-name { overflow: hidden; text-overflow: ellipsis; }
+/* a favourite's star, before its name (and alone in its compact chip's place: the chip keeps it) */
+.pc-fav { flex: none; margin-right: -2px; font-size: 11px; line-height: 1; color: var(--accent); }
+.pill-city.compact .pc-fav { margin-right: 3px; }
 .pc-temp { font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--tc); background: color-mix(in srgb, var(--tc) 16%, transparent); border-radius: 4px; padding: 0 4px; }
 
 /* the selected city (or place, or the ISS): over the player; taller than the stage leaves it, it scrolls, clear of the
@@ -105,6 +115,49 @@ a { color: var(--ink-2); }
 .panel .close { position: sticky; top: 0; z-index: 1; float: right; width: 24px; height: 24px; margin: -6px -8px 0 6px; border-radius: 12px;
   background: rgba(6, 8, 26, 0.9); font-size: 18px; line-height: 1; color: var(--ink-3); }
 .panel .close:hover { color: var(--ink-1); }
+/* a city's star, beside its close button: a favourite is always shown, and listed in the Regions menu */
+.panel .fav { position: sticky; top: 0; z-index: 1; float: right; width: 24px; height: 24px; margin: -6px 0 0 4px; border-radius: 12px;
+  background: rgba(6, 8, 26, 0.9); font-size: 15px; line-height: 1; color: var(--ink-3); }
+.panel .fav:hover, .panel .fav.on { color: var(--accent); }
+.panel .fav:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.panel .fav:disabled { opacity: 0.4; cursor: default; }
+/* a song's heart (MusicDock.tsx), beside each song of a list and the song playing: the look of a city's star */
+.heart { flex: none; width: 28px; height: 28px; border-radius: 14px; font-size: 16px; line-height: 1; color: var(--ink-3); transition: color 160ms, background-color 160ms; }
+.heart.on { color: var(--accent); }
+/* (a mouse's hover alone: a finger's stays after the tap, and would leave a heart just taken back looking gold) */
+@media (hover: hover) { .heart:hover { color: var(--accent); background: rgba(255, 255, 255, 0.06); } }
+.heart:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.heart:disabled { opacity: 0.4; cursor: default; }
+.menu-star { display: inline-block; width: 14px; font-size: 12px; color: var(--accent); }
+
+/* the favourites in one place (FavoritesPanel.tsx), and the chip that opens them */
+.chip-fav .fav-star { color: var(--accent); }
+.fav-panel { width: min(300px, calc(100% - 32px)); }
+/* its two lists, the cities then the songs, each under a small heading (as a city's songs are, music.css) */
+.fav-section { margin-top: 12px; }
+.fav-section + .fav-section { padding-top: 10px; border-top: 1px solid var(--line); }
+.fav-section h3 { margin: 0; font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); }
+.fav-empty { margin: 6px 0 2px !important; font-size: 13px; line-height: 1.5; color: var(--ink-3); }
+.fav-glyph { color: var(--accent); }
+.fav-list { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.fav-list li { display: flex; align-items: center; gap: 4px; }
+.fav-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 10px;
+  text-align: left; background: rgba(255, 255, 255, 0.04); transition: background-color 160ms; }
+.fav-row:hover, .fav-row:focus-visible { background: var(--accent-soft); }
+.fav-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.fav-where { display: flex; flex-direction: column; min-width: 0; }
+.fav-name { font-size: 14px; font-weight: 600; color: var(--ink-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fav-meta { font-size: 11px; color: var(--ink-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fav-now { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+.fav-temp { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--tc, var(--ink-1)); }
+.fav-sky { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.fav-remove { flex: none; width: 30px; height: 30px; border-radius: 15px; font-size: 15px; color: var(--accent); }
+.fav-remove:hover { background: rgba(255, 255, 255, 0.06); }
+.fav-remove:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* a favourite song: a song's row (music.css) in the look of a city's */
+.fav-songs .song { padding: 6px 8px; background: rgba(255, 255, 255, 0.04); }
+.fav-songs .song:hover { background: var(--accent-soft); }
+.fav-songs .song:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* what is drawn and where it comes from */
 .caption { position: absolute; left: 16px; right: 16px; bottom: 12px; display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--ink-3);
@@ -178,6 +231,28 @@ a { color: var(--ink-2); }
 .iss-beacon i + i { animation-delay: -1.6s; }
 @keyframes iss-ping { from { transform: scale(0.35); opacity: 0.8; } to { transform: scale(1); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .iss-beacon { visibility: hidden; } }
+
+/* the earthquakes (quakeView.ts draws their rings): the newest pulse, and the one whose card is open, in gold */
+.quake-pulses { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; }
+.quake-pulse { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+.quake-pulse i { position: absolute; left: -26px; top: -26px; width: 52px; height: 52px; border-radius: 50%; border: 1.6px solid rgba(255, 84, 84, 0.85);
+  transform: scale(0.2); opacity: 0; will-change: transform, opacity; animation: quake-ping 2.4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite; }
+.quake-pulse i + i { animation-delay: -1.2s; }
+.quake-pulse.chosen i { border-color: rgba(244, 185, 66, 0.9); }
+@keyframes quake-ping { from { transform: scale(0.2); opacity: 0.9; } to { transform: scale(1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .quake-pulses { visibility: hidden; } }
+.quake-legend { display: inline-flex; align-items: center; gap: 10px; font-size: 10.5px; color: var(--ink-4); }
+.quake-legend-name { color: var(--ink-3); }
+.quake-age { display: inline-flex; align-items: center; gap: 4px; }
+.quake-age i { width: 8px; height: 8px; border-radius: 50%; opacity: 0.85; }
+.quake-tsunami { color: var(--warn); }
+.quake-panel .quake-link { margin-top: 8px; }
+.quake-panel a { color: var(--ink-1); }
+/* the strongest quakes as buttons for the keyboard: out of sight until one has the focus, then a chip under the search */
+.quake-keys { position: absolute; top: 58px; left: 16px; z-index: 8; }
+.quake-keys button { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.quake-keys button:focus-visible { width: auto; height: auto; max-width: calc(100vw - 32px); overflow: hidden; clip-path: none; text-overflow: ellipsis;
+  padding: 8px 12px; border-radius: 10px; border: 1px solid var(--accent); background: rgba(9, 12, 34, 0.97); color: var(--ink-1); font-size: 13px; outline: none; }
 
 /* the ISS's panel */
 .iss-panel { width: min(290px, calc(100% - 32px)); }
@@ -254,11 +329,14 @@ a { color: var(--ink-2); }
   .zoom-button { width: 40px; height: 40px; font-size: 20px; }
   .info-button { width: 30px; height: 30px; font-size: 14px; line-height: 28px; }
   .panel .close { width: 36px; height: 36px; margin: -8px -10px 0 6px; border-radius: 18px; font-size: 22px; }
+  .panel .fav { width: 36px; height: 36px; margin: -8px 0 0 2px; border-radius: 18px; font-size: 19px; }
+  .fav-remove { width: 38px; height: 38px; border-radius: 19px; font-size: 17px; }
+  .heart { width: 36px; height: 36px; border-radius: 18px; font-size: 19px; }
   .menu-item { padding: 10px 12px; font-size: 14px; }
   .search-list li { padding: 10px; }
   .iss-speed .chip { height: 30px; }
   /* no hover on a touch screen: the press shows instead */
-  .chip:active, .zoom-button:active, .info-button:active, .menu-item:active, .panel .close:active { background-color: var(--accent-soft); }
+  .chip:active, .zoom-button:active, .info-button:active, .menu-item:active, .panel .close:active, .heart:active { background-color: var(--accent-soft); }
 }
 
 /* a phone, upright: the search across the top with the zoom beside it; a panel as a sheet at the bottom that scrolls,
@@ -268,7 +346,10 @@ a { color: var(--ink-2); }
   .bar { gap: 6px 10px; padding: 6px 10px 8px; }
   .bar h1 { font-size: 13px; letter-spacing: 0.12em; }
   .chip.chip-music { height: 36px; padding: 0 20px; font-size: 14px; }
-  .tools { gap: 5px; }
+  /* six chips in one row: a little closer, the favourites' chip its star alone */
+  .tools { gap: 4px; }
+  .tools .chip { padding: 0 10px; }
+  .chip-fav .chip-text { display: none; }
   .stage-search { top: 10px; left: 10px; width: calc(100% - 70px); }
   .search { height: 40px; border-radius: 20px; }
   /* at 16px Safari leaves the page as it is when the field takes the focus (smaller, it zooms in, and stays there) */

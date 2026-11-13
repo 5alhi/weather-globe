@@ -6,7 +6,8 @@
 
 A spinnable 3D globe of the weather right now: the real day and night, clouds decoded from live geostationary
 satellite infrared, sharp land and cloud detail as you zoom in, the wind near the ground as drifting trails, current
-temperatures for ~230 world cities, the International Space Station flying over it live, a search for any place on
+temperatures for ~230 world cities, the International Space Station flying over it live, the past week's earthquakes,
+a search for any place on
 Earth, and a world music player: the songs people in each place know by heart, on a spinning cassette — with a song of
 the day picked by the ISS.
 
@@ -47,6 +48,14 @@ weather data directly from the providers listed below.
   (Catmull-Rom) curves and stepped through the hours as they pass. The particles live on a canvas of their own over the
   globe, so their motion (about thirty steps a second) never redraws the globe; the view always holds about the same
   number of trails however close you zoom.
+- **The past week's earthquakes.** Turn on Earthquakes (Layers) for every quake of magnitude 2.5 or more in the past
+  week, from the USGS's real-time feed (read every 5 minutes while shown): a ripple lying on the ground at each, like the
+  waves from a stone dropped in water — a bright epicentre and one ring, two from magnitude 4.5, three from 6, a soft
+  glow from 5 — sized by its magnitude and coloured by its age (red in the past hour, orange in the past day, gold before
+  that), the newest pulsing. Together they trace the plates' edges: the Ring of Fire round the Pacific, the mid-Atlantic
+  ridge. Tap one for how strong it was, where, how long ago and how deep, with a link to its USGS page (the strongest are
+  also buttons for the keyboard). Some 600 ripples are drawn on a canvas of their own, a few paths per colour, so a
+  turning globe redraws them for little.
 - **The ISS, live, worked out in the browser.** The station's orbital elements (a TLE, fetched every few hours) are
   propagated on the page — a compact SGP4: J2's turning of the orbit's plane and perigee, drag, Greenwich sidereal time,
   the WGS-84 ellipsoid — to within about 10 km of NASA-grade trackers for a day, so it moves across the globe with its
@@ -70,7 +79,8 @@ weather data directly from the providers listed below.
   song plays on a hand-drawn SVG cassette whose tape winds from reel to reel as the preview plays. Next walks the world
   west to east and the globe flies along; shuffle hops between countries. The cover, the singer's photo and the weather
   where the song is from sit beside the cassette; one volume (with mute) for every song, kept between visits; the OS
-  media keys and lock screen show the song too.
+  media keys and lock screen show the song too. ♡ beside a song (in a city's list or the player) keeps it among your
+  favourites, listed with your favourite cities under ★ Favorites, a tap away from playing again.
 
 ## Sounds of the world
 
@@ -95,7 +105,8 @@ Then open the printed local address (usually http://localhost:5173). The globe o
 prefer reduced motion); drag to turn it yourself, pinch, scroll or use the `+` / `−` at its bottom right (top right on a
 phone) to zoom, the arrow keys to move, and click a city for its details (on a phone they open as a sheet at the bottom). Press `/` (or click the box at the top left) to find a place, and click the
 ISS for where it is and the song of the day. ♪ Music, in the middle of the top bar, turns on the music. Beside it, the
-Regions menu flies to a part of the world; Globe starts or stops the turning; ISS rides along with the station on its
+Regions menu flies to any of the seven continents (and your favourite cities); ★ Favorites lists the cities you starred
+(☆ on a city's card) and the songs you hearted, kept in this browser alone; Globe starts or stops the turning; ISS rides along with the station on its
 time-lapse (the globe turning beneath it); the Layers menu toggles the clouds, the wind and the ISS; and °F / °C
 switches units (°F to start). The ⓘ at the bottom right says what each layer shows now and links every source.
 
@@ -133,6 +144,7 @@ src/
     globeGl.ts      WebGL2 renderer: the frame shader and the cloud-map bake shader
     camera.ts       camera state outside React (drag, zoom, fly-to, tour)
     gesture.ts      a two-finger pinch's zoom
+    quakeView.ts    the earthquakes' rings on their own canvas, and finding the one tapped
     detail.ts       zoom-in detail: visible box, the land's tiles as the view moves, fetch queue, worker builds
     detailWorker.ts IR tiles → temperatures → cloud fine structure; visible tiles → clouds (off the main thread)
     irDecode.ts     NASA GIBS band-13 colour map inverted to °C; fine-structure filter
@@ -154,13 +166,15 @@ src/
     meteoBudget.ts  the page's Open-Meteo calls in the last minute (the wind waits for room)
     places.ts, geocode.ts   the place search: the globe's cities and countries, then Open-Meteo geocoding
     iss.ts, songOfDay.ts    the ISS's elements; the song of the day the ISS picks
+    quakes.ts       the past week's earthquakes from the USGS feed, read and checked
     cities.ts       the cities, with their country and tier
     music.ts        the song catalog (checked), play order, shuffle
     musicCatalog.json  generated by scripts/resolve-music.mjs
     throttle.ts     concurrency / per-minute limits, Cache Storage and localStorage helpers
     useWeather.ts, useSatellite.ts   React hooks that poll only while the page is visible
   ui/         React: App (toolbar, city panel, caption) and Globe (canvas + SVG markers + HTML labels);
-              MusicDock + Cassette (the player), useMusic (the <audio> element), music.css
+              MusicDock + Cassette (the player), useMusic (the <audio> element), music.css; FavoritesPanel and
+              useFavorites (the favourite cities and songs, kept in localStorage; data/favorites.ts reads them back)
 scripts/      resolve-music.mjs: the hand-picked songs → the catalog; pack-land.mjs: the fine coastline → its packed file
 test/         vitest unit tests for the pure modules
 ```
@@ -187,6 +201,7 @@ is published, Blue Marble tiles are kept in the browser's Cache Storage, tile re
 | **Open-Meteo** — [open-meteo.com](https://open-meteo.com/) Forecast and Geocoding APIs | city temperatures and conditions, model cloud grid, the wind, the place search and a found place's weather | Free for **non-commercial** use, data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Credit: "Weather data by Open-Meteo.com". See the [terms](https://open-meteo.com/en/terms); commercial use needs an API subscription. |
 | **Apple** — [iTunes Search API](https://performance-partners.apple.com/search-api) | 30-second song previews, covers, Apple Music links | Previews and artwork are Apple's and the labels'; they may be used to promote the music, linking back to it (each song links to Apple Music and YouTube). No API key; the page itself makes no API call — only the preview and cover files load. |
 | **wheretheiss.at** — [API](https://wheretheiss.at/w/developer) | the ISS's orbital elements (TLE), every 6 h while the ISS is shown | Free, no key; 350 requests per 5 minutes. The orbit itself is worked out on the page. |
+| **USGS** — [Earthquake Hazards Program real-time feeds](https://earthquake.usgs.gov/earthquakes/feed/) | the past week's earthquakes of magnitude 2.5 or more, every 5 min while shown | Public domain (a US Government work); no key. |
 | **Deezer** — [API](https://developers.deezer.com/api) | singers' photos | Deezer's [terms](https://www.deezer.com/legal/cgu). Fetched once by `npm run music`; the page loads the photo files only. |
 
 ### Hosting it
@@ -195,12 +210,12 @@ is published, Blue Marble tiles are kept in the browser's Cache Storage, tile re
 in [`public/_headers`](public/_headers) (Netlify reads that file as it is; other servers should send the same), and
 `test/csp.test.ts` checks that its Content-Security-Policy lets the page reach every host it uses. A server with a
 stricter policy breaks parts of the page without an error: the place search needs `https://geocoding-api.open-meteo.com`
-and the ISS `https://api.wheretheiss.at` in `connect-src`; the player needs `https://audio-ssl.itunes.apple.com` in
+the ISS `https://api.wheretheiss.at` and the earthquakes `https://earthquake.usgs.gov` in `connect-src`; the player needs `https://audio-ssl.itunes.apple.com` in
 `media-src`, `https://*.mzstatic.com` and `https://cdn-images.dzcdn.net` in `img-src`, and `autoplay=(self)` in the
 Permissions-Policy so a song can follow the last one:
 
 ```
-Content-Security-Policy: default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' https://*.mzstatic.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net; media-src https://audio-ssl.itunes.apple.com; font-src 'self'; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://api.wheretheiss.at https://gibs.earthdata.nasa.gov https://nowcoast.noaa.gov; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
+Content-Security-Policy: default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' https://*.mzstatic.com https://cdn-images.dzcdn.net https://e-cdns-images.dzcdn.net; media-src https://audio-ssl.itunes.apple.com; font-src 'self'; connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://api.wheretheiss.at https://earthquake.usgs.gov https://gibs.earthdata.nasa.gov https://nowcoast.noaa.gov; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests
 Permissions-Policy: accelerometer=(), autoplay=(self), camera=(), display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), usb=(), browsing-topics=()
 ```
 
