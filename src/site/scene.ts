@@ -29,43 +29,93 @@ uniform vec2 u_tan;
 out vec3 v_dir;
 void main() {
   v_dir = u_fwd + a_pos.x * u_tan.x * u_right + a_pos.y * u_tan.y * u_up;
-  gl_Position = vec4(a_pos, 0.0, 1.0);
+  // on the far plane: drawn after the city, the depth test skips every pixel a tower or the ground already covers
+  gl_Position = vec4(a_pos, 1.0, 1.0);
 }`
 
 const SKY_FS = /* glsl */ `#version 300 es
 precision highp float;
 in vec3 v_dir;
+uniform float u_pxAng;   // the angle one pixel of the frame covers, in radians
+uniform float u_dpr;     // device pixels per CSS pixel, so stars keep their size on any screen
 out vec4 o;
 ${SKY_GLSL}
-${HASH_GLSL}
+float h3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+vec3 h33(vec3 p) { return vec3(h3(p), h3(p + 19.19), h3(p + 47.77)); }
+// smooth value noise, so the haze has no blocks or edges at any size
+float noise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h3(i), h3(i + vec3(1, 0, 0)), f.x), mix(h3(i + vec3(0, 1, 0)), h3(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(h3(i + vec3(0, 0, 1)), h3(i + vec3(1, 0, 1)), f.x), mix(h3(i + vec3(0, 1, 1)), h3(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) { return noise(p) * 0.5 + noise(p * 2.03 + 3.1) * 0.27 + noise(p * 4.11 + 7.7) * 0.15 + noise(p * 8.3 + 1.3) * 0.08; }
 void main() {
   vec3 d = normalize(v_dir);
   vec3 col = sky(d);
-  float up = smoothstep(0.04, 0.35, d.y);
-  // a faint band of haze across the sky, like a far-off galaxy, broken up a little
-  vec3 bandN = normalize(vec3(0.55, 0.35, 0.75));
+  float up = smoothstep(0.03, 0.3, d.y);
+  // depth: a soft band of haze across the sky like a far galaxy: brighter and a touch warmer along its spine, cut by
+  // darker dust lanes, with a few faint coloured clouds
+  // tilted so it crosses the sky overhead where the closer looks up
+  vec3 bandN = normalize(vec3(0.9, 0.3, 0.35));
   float bd = dot(d, bandN);
-  vec2 bp = vec2(atan(d.x, -d.z), d.y) * 9.0;
-  float clump = hash(floor(bp)) * 0.5 + hash(floor(bp * 2.3 + 7.0)) * 0.5;
-  col += vec3(0.16, 0.24, 0.42) * exp(-bd * bd * 40.0) * (0.55 + 0.45 * clump) * up * 0.35;
-  // stars in three layers: many faint and small, fewer bright and larger. Each sits at a jittered spot in its cell
-  // and is drawn as a soft round point measured in screen pixels, so none of them shimmer or alias. No twinkle.
-  vec2 sp = vec2(atan(d.x, -d.z) * 0.5, asin(clamp(d.y, -1.0, 1.0)));
+  float band = exp(-bd * bd * 22.0);
+  float spine = exp(-bd * bd * 90.0);
+  // the noise is only worked out where the band can be seen
+  float n = 0.0, lanes = 0.0;
+  if (band * up > 0.01) {
+    n = fbm(d * 3.5);
+    lanes = smoothstep(0.4, 0.72, fbm(d * 7.0 + 11.0)) * smoothstep(0.0, 0.6, band);
+  }
+  vec3 haze = mix(vec3(0.11, 0.18, 0.34), vec3(0.3, 0.3, 0.4), spine * 0.6);
+  col += haze * band * (0.3 + 0.7 * n) * (1.0 - 0.7 * lanes) * up * 0.6;
+  if (band * up > 0.01) {
+    col += vec3(0.24, 0.12, 0.34) * smoothstep(0.55, 0.85, fbm(d * 2.2 + 5.0)) * band * up * 0.14;
+    col += vec3(0.1, 0.22, 0.3) * smoothstep(0.6, 0.9, fbm(d * 2.6 + 21.0)) * band * up * 0.1;
+  }
+  // star dust: a great many tiny faint stars, almost all of them inside the band, so it reads as a galaxy
+  {
+    vec3 g = d * 620.0;
+    vec3 cell = floor(g);
+    float h = h3(cell + 91.3);
+    float density = band * band * 0.3 * (1.0 - 0.7 * lanes) * (0.4 + n);
+    if (h < density) {
+      vec3 at = normalize(cell + 0.3 + 0.4 * h33(cell + 2.9));
+      float r = length(cross(d, at)) / u_pxAng;
+      float size = 0.5 * u_dpr;
+      col += vec3(0.8, 0.88, 1.0) * exp(-r * r / (size * size)) * (0.06 + 0.1 * h3(cell + 4.4)) * up;
+    }
+  }
+  // stars in three layers on a grid over the whole sphere (so none bunch up or stretch anywhere), each a soft round
+  // point sized in screen pixels: many small and faint, fewer brighter, a handful bright with a little halo. No twinkle.
+  float starBoost = 1.0 + band * 1.2;
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    float scale = 260.0 - fi * 80.0;
-    vec2 g = sp * scale;
-    vec2 cell = floor(g);
-    float h = hash(cell + fi * 41.0);
-    float thr = 0.93 + fi * 0.025;
-    if (h > thr) {
-      vec2 at = cell + 0.2 + 0.6 * vec2(hash(cell + 3.1 + fi), hash(cell + 9.7 + fi));
-      vec2 px = (g - at) / max(fwidth(g), vec2(1e-4));
-      float size = 0.6 + fi * 0.55 + hash(cell + 5.0) * 0.6;
-      float core = exp(-dot(px, px) / (size * size));
-      float bright = (0.18 + fi * 0.22) * (0.5 + (h - thr) / (1.0 - thr));
-      vec3 tint = mix(vec3(0.72, 0.84, 1.0), vec3(1.0, 0.88, 0.74), step(0.8, hash(cell + 13.0)));
-      col += tint * core * bright * up;
+    float scale = 300.0 - fi * 105.0;
+    vec3 g = d * scale;
+    vec3 cell = floor(g);
+    float h = h3(cell + fi * 31.7);
+    float density = (i == 0 ? 0.03 : (i == 1 ? 0.02 : 0.013)) * starBoost;
+    if (h < density) {
+      vec3 at = normalize(cell + 0.25 + 0.5 * h33(cell + fi * 7.3));
+      float ang = length(cross(d, at)) * step(0.0, dot(d, at));
+      float r = ang / u_pxAng;   // distance from the star, in frame pixels
+      float k = h / density;
+      float size = (0.55 + fi * 0.45 + k * 0.4) * u_dpr;
+      float core = exp(-r * r / (size * size));
+      float halo = fi > 1.5 ? exp(-r / (size * 3.0)) * 0.16 : 0.0;
+      // the brightest few catch a faint four-point glint, fixed (no twinkle)
+      if (fi > 1.5 && k < 0.4) {
+        vec3 rt = normalize(cross(at, vec3(0.0, 1.0, 0.0)));
+        vec3 up2 = cross(rt, at);
+        vec2 q = vec2(dot(d - at, rt), dot(d - at, up2)) / u_pxAng;
+        float len = 9.0 * u_dpr;
+        halo += (exp(-abs(q.y) * 1.6 / u_dpr) * exp(-abs(q.x) / len) + exp(-abs(q.x) * 1.6 / u_dpr) * exp(-abs(q.y) / len)) * 0.35;
+      }
+      float bright = (0.2 + fi * 0.4) * (0.55 + 0.45 * h3(cell + 5.0));
+      float t = h3(cell + 13.0);
+      vec3 tint = t < 0.15 ? vec3(1.0, 0.85, 0.7) : (t < 0.3 ? vec3(0.75, 0.85, 1.0) : vec3(0.9, 0.95, 1.0));
+      col += tint * (core + halo) * bright * up;
     }
   }
   o = vec4(col, 1.0);
@@ -323,14 +373,13 @@ void main() {
   vec3 glow = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     float a = float(i) * 0.785398;
-    vec2 off = vec2(cos(a), sin(a)) * px * 5.0;
-    vec3 s = texture(u_scene, uv + off).rgb + texture(u_scene, uv + off * 2.4).rgb;
-    glow += max(s - 0.45, 0.0);
+    vec2 off = vec2(cos(a), sin(a)) * px * 8.5;
+    glow += max(texture(u_scene, uv + off).rgb * 2.0 - 0.45, 0.0);
   }
   col += glow * 0.06;
 
   // scanlines, grain, vignette
-  col *= 0.9 + 0.1 * sin(v_uv.y * u_res.y * 1.5708);
+  col *= 0.94 + 0.06 * sin(v_uv.y * u_res.y * 1.5708);
   // a faint cool light under the pointer
   col += vec3(0.35, 0.6, 1.0) * lens * 0.045;
   col += (hash(v_uv * u_res + fract(u_time) * 100.0) - 0.5) * 0.022;
@@ -477,9 +526,15 @@ export class Scene {
   private w = 0
   private h = 0
   private dpr = 1
+  /** the frame is drawn this many times larger than the canvas, and its size */
+  private ss = 1
+  private fw = 0
+  private fh = 0
   private start = performance.now()
   private fade = 1
   calm: boolean
+  /** 0.5 to 1: how much of the full resolution to draw at; the page lowers it on a device that can't keep up */
+  quality = 1
 
   constructor(private canvas: HTMLCanvasElement, calm: boolean) {
     const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" })
@@ -582,7 +637,7 @@ export class Scene {
 
   resize(): void {
     const gl = this.gl
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2) * this.quality
     const w = Math.max(1, Math.round(this.canvas.clientWidth * this.dpr))
     const h = Math.max(1, Math.round(this.canvas.clientHeight * this.dpr))
     if (w === this.w && h === this.h) return
@@ -590,14 +645,19 @@ export class Scene {
     this.h = h
     this.canvas.width = w
     this.canvas.height = h
+    // the CRT pass magnifies the frame about 1.15× (the curved glass is pulled in to fill the corners), so the frame is
+    // drawn that much larger than the screen: it is then scaled down, not up, and stays sharp
+    this.ss = this.quality < 1 ? 1 : Math.min(1.2, Math.max(1, 1.8 / this.dpr))
+    this.fw = Math.round(w * this.ss)
+    this.fh = Math.round(h * this.ss)
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.fw, this.fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.bindRenderbuffer(gl.RENDERBUFFER, this.depthRb)
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, this.fw, this.fh)
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.colorTex, 0)
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.depthRb)
@@ -626,31 +686,13 @@ export class Scene {
     const tanY = Math.tan(fov / 2)
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo)
-    gl.viewport(0, 0, this.w, this.h)
+    gl.viewport(0, 0, this.fw, this.fh)
     gl.disable(gl.BLEND)
 
-    // the sky
-    gl.disable(gl.DEPTH_TEST)
-    gl.depthMask(false)
-    gl.useProgram(this.sky.p)
-    gl.uniform3fv(this.sky.u("u_right"), b.right)
-    gl.uniform3fv(this.sky.u("u_up"), b.up)
-    gl.uniform3fv(this.sky.u("u_fwd"), b.fwd)
-    gl.uniform2f(this.sky.u("u_tan"), tanY * aspect, tanY)
-    gl.bindVertexArray(this.quadVao)
-    gl.drawArrays(gl.TRIANGLES, 0, 6)
-
-    // the ground and the towers
+    // the towers first, then the ground between them, then the sky (front to back, so hidden pixels are skipped)
     gl.enable(gl.DEPTH_TEST)
     gl.depthMask(true)
     gl.clear(gl.DEPTH_BUFFER_BIT)
-    gl.useProgram(this.ground.p)
-    gl.uniformMatrix4fv(this.ground.u("u_vp"), false, vp)
-    gl.uniform3fv(this.ground.u("u_eye"), eye)
-    gl.uniform1f(this.ground.u("u_time"), t)
-    gl.bindVertexArray(this.groundVao)
-    gl.drawArrays(gl.TRIANGLES, 0, 6)
-
     gl.enable(gl.CULL_FACE)
     gl.useProgram(this.city.p)
     gl.uniformMatrix4fv(this.city.u("u_vp"), false, vp)
@@ -660,6 +702,28 @@ export class Scene {
     gl.drawArraysInstanced(gl.TRIANGLES, 0, BOX_VERTICES, this.cityCount)
     gl.disable(gl.CULL_FACE)
 
+    gl.useProgram(this.ground.p)
+    gl.uniformMatrix4fv(this.ground.u("u_vp"), false, vp)
+    gl.uniform3fv(this.ground.u("u_eye"), eye)
+    gl.uniform1f(this.ground.u("u_time"), t)
+    gl.bindVertexArray(this.groundVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+
+    // the sky last of the opaque parts, only where nothing stands in front of it
+    gl.depthFunc(gl.LEQUAL)
+    gl.depthMask(false)
+    gl.useProgram(this.sky.p)
+    gl.uniform3fv(this.sky.u("u_right"), b.right)
+    gl.uniform3fv(this.sky.u("u_up"), b.up)
+    gl.uniform3fv(this.sky.u("u_fwd"), b.fwd)
+    gl.uniform2f(this.sky.u("u_tan"), tanY * aspect, tanY)
+    gl.uniform1f(this.sky.u("u_pxAng"), (2 * tanY) / this.fh)
+    gl.uniform1f(this.sky.u("u_dpr"), this.dpr * this.ss)
+    gl.bindVertexArray(this.quadVao)
+    gl.drawArrays(gl.TRIANGLES, 0, 6)
+    gl.depthFunc(gl.LESS)
+    gl.depthMask(true)
+
     // dust, added on
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.ONE, gl.ONE)
@@ -668,7 +732,7 @@ export class Scene {
     gl.uniformMatrix4fv(this.dust.u("u_vp"), false, vp)
     gl.uniform3fv(this.dust.u("u_eye"), eye)
     gl.uniform1f(this.dust.u("u_time"), t)
-    gl.uniform1f(this.dust.u("u_px"), this.dpr)
+    gl.uniform1f(this.dust.u("u_px"), this.dpr * this.ss)
     gl.bindVertexArray(this.dustVao)
     gl.drawArrays(gl.POINTS, 0, this.dustCount)
 
